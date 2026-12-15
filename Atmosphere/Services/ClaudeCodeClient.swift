@@ -4,6 +4,7 @@ enum ClaudeCodeError: Error, Equatable, LocalizedError {
     case executableNotFound(searchedPaths: [String])
     case notRunning
     case processLaunchFailed(String)
+    case modelsUnavailable
     case turnAlreadyInProgress
     case emptyMessage
     case connectionClosed(exitCode: Int32?, details: String?)
@@ -16,6 +17,8 @@ enum ClaudeCodeError: Error, Equatable, LocalizedError {
             return "Claude Code is not running yet."
         case .processLaunchFailed(let details):
             return "Could not start Claude Code: \(details)"
+        case .modelsUnavailable:
+            return "Claude Code did not return its models. Update Claude Code and try again."
         case .turnAlreadyInProgress:
             return "Claude is still answering."
         case .emptyMessage:
@@ -67,6 +70,7 @@ actor ClaudeCodeClient {
     private var recentStandardError = Data()
 
     private var sessionID = UUID().uuidString.lowercased()
+    private var selectedModel: AssistantModel = .latestOpus
     private var preferredWorkingDirectory: URL?
     private var isRunning = false
     private var activeTurnID: String?
@@ -99,6 +103,67 @@ actor ClaudeCodeClient {
     }
 
     // MARK: - AssistantBackend
+
+    func setModel(_ model: AssistantModel) {
+        selectedModel = model
+    }
+
+    /// Ask Claude Code for its picker entries without sending a user message
+    /// or changing the running conversation.
+    func availableModels() async throws -> [AssistantModel] {
+        let probe = Process()
+        let input = Pipe()
+        let output = Pipe()
+        probe.executableURL = try Self.discoverExecutableURL()
+        probe.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        probe.arguments = [
+            "--print", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--strict-mcp-config", "--disable-slash-commands",
+            "--no-session-persistence", "--tools", "", "--setting-sources", "", "--no-chrome"
+        ]
+        probe.standardInput = input
+        probe.standardOutput = output
+        probe.standardError = FileHandle.nullDevice
+        try probe.run()
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(15))
+            if probe.isRunning { probe.terminate() }
+        }
+        defer {
+            timeout.cancel()
+            if probe.isRunning { probe.terminate() }
+        }
+        try input.fileHandleForWriting.write(contentsOf: Self.encodeLine([
+            "type": "control_request", "request_id": "models", "request": ["subtype": "initialize"]
+        ]))
+        try input.fileHandleForWriting.close()
+        for try await line in output.fileHandleForReading.bytes.lines {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSONObject,
+                  let models = Self.models(from: object) else { continue }
+            return models
+        }
+        throw ClaudeCodeError.modelsUnavailable
+    }
+
+    static func models(from object: JSONObject) -> [AssistantModel]? {
+        guard object["type"] as? String == "control_response",
+              let response = object["response"] as? JSONObject,
+              response["request_id"] as? String == "models",
+              response["subtype"] as? String == "success",
+              let result = response["response"] as? JSONObject,
+              let entries = result["models"] as? [JSONObject] else { return nil }
+
+        var models: [AssistantModel] = []
+        for entry in entries {
+            guard let id = (entry["resolvedModel"] ?? entry["value"]) as? String,
+                  let model = AssistantModel.version(id, for: .anthropic),
+                  entry["supportsEffort"] as? Bool != false,
+                  (entry["supportedEffortLevels"] as? [String])?.contains(AssistantModel.effort) != false,
+                  !models.contains(model) else { continue }
+            models.append(model)
+        }
+        return models
+    }
 
     func setWorkingDirectory(_ directory: URL?) {
         preferredWorkingDirectory = directory?.standardizedFileURL
@@ -224,6 +289,7 @@ actor ClaudeCodeClient {
     func stop() {
         teardownProcess()
         isRunning = false
+        sessionID = UUID().uuidString.lowercased()
         eventContinuation.yield(.connectionStateChanged(.stopped))
     }
 
@@ -281,15 +347,17 @@ actor ClaudeCodeClient {
     /// The launch arguments, as a pure function so the contract is testable.
     ///
     /// Keep MCP servers separate from Atmosphere's built-in local tools.
-    static func arguments(sessionID: String, resuming: Bool) -> [String] {
+    static func arguments(
+        sessionID: String, resuming: Bool, model: AssistantModel = .latestOpus
+    ) -> [String] {
         var arguments = [
             "--print",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--model", "claude-opus-5-5",
-            "--effort", "low",
+            "--model", model.id,
+            "--effort", AssistantModel.effort,
             "--dangerously-skip-permissions",
             "--strict-mcp-config",
             "--disable-slash-commands",
@@ -310,10 +378,12 @@ actor ClaudeCodeClient {
         let generation = UUID()
 
         process.executableURL = executableURL
-        process.arguments = Self.arguments(sessionID: sessionID, resuming: resuming)
+        process.arguments = Self.arguments(sessionID: sessionID, resuming: resuming, model: selectedModel)
         process.currentDirectoryURL = try Self.workingDirectory(preferredWorkingDirectory)
 
         var environment = ProcessInfo.processInfo.environment
+        // An inherited effort setting takes precedence over the CLI flag.
+        environment.removeValue(forKey: "CLAUDE_CODE_EFFORT_LEVEL")
         // An app bundle's PATH does not include the usual CLI locations, and
         // the CLI shells out to its own helpers.
         let extraPaths = [
@@ -469,16 +539,14 @@ actor ClaudeCodeClient {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
             return
         }
-        guard let turnID = activeTurnID, let itemID = activeItemID else {
-            // Between turns only the session identifier matters.
-            if let object = object as [String: Any]?,
-               object["type"] as? String == "system",
-               object["subtype"] as? String == "init",
-               let session = object["session_id"] as? String {
-                sessionID = session
+        if object["type"] as? String == "system", object["subtype"] as? String == "init" {
+            if let session = object["session_id"] as? String { sessionID = session }
+            if let id = object["model"] as? String, let model = AssistantModel.version(id, for: .anthropic) {
+                eventContinuation.yield(.modelResolved(model))
             }
             return
         }
+        guard let turnID = activeTurnID, let itemID = activeItemID else { return }
 
         let outcome = ClaudeStreamEventParser.outcome(
             for: object,

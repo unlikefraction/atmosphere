@@ -11,6 +11,8 @@ protocol AssistantBackend: Actor {
     nonisolated var events: AsyncStream<AssistantEvent> { get }
     nonisolated var activityEvents: AsyncStream<AssistantActivity> { get }
 
+    func availableModels() async throws -> [AssistantModel]
+    func setModel(_ model: AssistantModel)
     func setWorkingDirectory(_ directory: URL?)
 
     @discardableResult

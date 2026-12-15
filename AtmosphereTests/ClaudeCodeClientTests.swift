@@ -151,11 +151,35 @@ final class ClaudeCodeClientLaunchTests: XCTestCase {
         XCTAssertEqual(value(after: "--output-format", in: arguments), "stream-json")
     }
 
-    func testLaunchPinsOpusAtLightThinking() {
+    func testLaunchUsesRollingOpusAtHighEffort() {
         let arguments = ClaudeCodeClient.arguments(sessionID: "abc", resuming: false)
 
-        XCTAssertEqual(value(after: "--model", in: arguments), "claude-opus-5-5")
-        XCTAssertEqual(value(after: "--effort", in: arguments), "low")
+        XCTAssertEqual(value(after: "--model", in: arguments), "opus")
+        XCTAssertEqual(value(after: "--effort", in: arguments), "high")
+    }
+
+    func testDiscoveryReturnsConcreteModelsWithoutDuplicateAliasesOrUnsupportedEffort() throws {
+        let entries: [JSONObject] = [
+            ["value": "default", "resolvedModel": "claude-opus-5-5"],
+            ["value": "opus", "resolvedModel": "claude-opus-5-5", "supportedEffortLevels": ["high"]],
+            ["value": "sonnet", "resolvedModel": "claude-sonnet-5-5"],
+            ["value": "claude-test-1", "supportedEffortLevels": ["medium"]],
+            ["value": "claude-test-2", "supportsEffort": false],
+            ["value": "--unexpected-flag"]
+        ]
+        let response: JSONObject = [
+            "type": "control_response",
+            "response": ["request_id": "models", "subtype": "success", "response": ["models": entries]]
+        ]
+        let models = try XCTUnwrap(ClaudeCodeClient.models(from: response))
+        XCTAssertEqual(models.map(\.title), ["Claude Opus 5.5", "Claude Sonnet 5.5"])
+        let selected = try XCTUnwrap(models.last)
+        for resuming in [true, false] {
+            let args = ClaudeCodeClient.arguments(sessionID: "abc", resuming: resuming, model: selected)
+            XCTAssertEqual(value(after: "--model", in: args), "claude-sonnet-5-5")
+            XCTAssertEqual(value(after: "--effort", in: args), "high")
+            XCTAssertTrue(args.contains("--dangerously-skip-permissions"))
+        }
     }
 
     func testLaunchEnablesLocalToolsAndUnsandboxedCommands() throws {
@@ -239,18 +263,41 @@ final class ClaudeCodeClientLaunchTests: XCTestCase {
 }
 
 final class AssistantModelPreferenceTests: XCTestCase {
-    func testDefaultsToTerraAndRoundTripsTheChoice() {
+    func testLegacySelectionsAndIndependentDefaults() throws {
+        let suite = "AssistantModel-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = AssistantModelPreference(userDefaults: defaults)
+        defaults.set("gptTerra", forKey: AssistantModelPreference.defaultStorageKey)
+        XCTAssertEqual(preference.value(), .latestAstra)
+        defaults.set("claudeOpus", forKey: AssistantModelPreference.defaultStorageKey)
+        XCTAssertEqual(preference.value(), .latestOpus)
+        let sol = AssistantModel(provider: .openAI, id: "gpt-6.2-sol")
+        let sonnet = AssistantModel(provider: .anthropic, id: "claude-sonnet-5-5")
+        preference.save(sol)
+        preference.save(sonnet)
+        let restored = AssistantModelPreference(userDefaults: defaults)
+        XCTAssertEqual(restored.value(), sonnet)
+        XCTAssertEqual(restored.model(for: .openAI), sol)
+        restored.save(.latestAstra)
+        XCTAssertEqual(preference.value(), .latestAstra)
+        XCTAssertEqual(preference.model(for: .anthropic), sonnet)
+        restored.save(.latestOpus)
+        XCTAssertEqual(preference.value(), .latestOpus)
+    }
+
+    func testDefaultsToAstraAndRoundTripsTheChoice() {
         let suite = "AssistantModel-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preference = AssistantModelPreference(userDefaults: defaults)
 
-        XCTAssertEqual(preference.value(), .gptTerra)
+        XCTAssertEqual(preference.value(), .latestAstra)
 
-        preference.save(.claudeOpus)
+        preference.save(.latestOpus)
 
-        XCTAssertEqual(preference.value(), .claudeOpus)
-        XCTAssertEqual(AssistantModelPreference(userDefaults: defaults).value(), .claudeOpus)
+        XCTAssertEqual(preference.value(), .latestOpus)
+        XCTAssertEqual(AssistantModelPreference(userDefaults: defaults).value(), .latestOpus)
     }
 
     func testUnknownStoredValueFallsBackToTheDefault() {
@@ -259,11 +306,11 @@ final class AssistantModelPreferenceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("gemini", forKey: AssistantModelPreference.defaultStorageKey)
 
-        XCTAssertEqual(AssistantModelPreference(userDefaults: defaults).value(), .gptTerra)
+        XCTAssertEqual(AssistantModelPreference(userDefaults: defaults).value(), .latestAstra)
     }
 
     func testSwitchingAlternatesBetweenTheTwoEngines() {
-        XCTAssertEqual(AssistantModel.gptTerra.next, .claudeOpus)
-        XCTAssertEqual(AssistantModel.claudeOpus.next, .gptTerra)
+        XCTAssertEqual(AssistantProvider.openAI.next.defaultModel, .latestOpus)
+        XCTAssertEqual(AssistantProvider.anthropic.next.defaultModel, .latestAstra)
     }
 }

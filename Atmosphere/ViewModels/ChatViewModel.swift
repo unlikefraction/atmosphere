@@ -46,9 +46,10 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var modelActivityText: String?
 
     @Published private(set) var activeModel: AssistantModel
+    @Published private(set) var resolvedModel: AssistantModel?
     @Published private(set) var isSwitchingModel = false
 
-    private let backends: [AssistantModel: any AssistantBackend]
+    private let backends: [AssistantProvider: any AssistantBackend]
     private let modelPreference: AssistantModelPreference
     private let microphoneRecorder: MicrophoneRecorder
     private let transcriptionClient: DeepgramTranscriptionClient
@@ -90,19 +91,19 @@ final class ChatViewModel: ObservableObject {
     /// than holding a backend, so switching models cannot leave a stale
     /// reference behind mid-turn.
     private var client: any AssistantBackend {
-        backends[activeModel] ?? backends[.gptTerra]!
+        backends[activeModel.provider]!
     }
 
     init(
         client: any AssistantBackend = CodexAppServerClient(),
-        claudeClient: ClaudeCodeClient = ClaudeCodeClient(),
+        claudeClient: any AssistantBackend = ClaudeCodeClient(),
         modelPreference: AssistantModelPreference = AssistantModelPreference(),
         microphoneRecorder: MicrophoneRecorder = MicrophoneRecorder(),
         transcriptionClient: DeepgramTranscriptionClient = DeepgramTranscriptionClient(),
         workingDirectoryPreference: WorkingDirectoryPreference = WorkingDirectoryPreference(),
         reconnectDelay: TimeInterval = 1
     ) {
-        backends = [.gptTerra: client, .claudeOpus: claudeClient]
+        backends = [.openAI: client, .anthropic: claudeClient]
         self.modelPreference = modelPreference
         activeModel = modelPreference.value()
         self.microphoneRecorder = microphoneRecorder
@@ -120,16 +121,29 @@ final class ChatViewModel: ObservableObject {
         listenForClientActivity()
     }
 
-    /// Moves the conversation to the other engine.
-    ///
-    /// A thread belongs to one engine — there is no way to hand a half-finished
-    /// Codex conversation to Claude — so this ends the current one, starts the
-    /// other engine, and opens a fresh thread. The transcript is cleared for
-    /// the same reason: leaving it on screen would imply the new model can see
-    /// it, and it cannot.
-    func switchModel(to model: AssistantModel? = nil) async {
-        let target = model ?? activeModel.next
-        guard target != activeModel, !isSwitchingModel, !isStartingClient else { return }
+    var modelTitle: String { (resolvedModel ?? activeModel).title }
+    var nextModel: AssistantModel { defaultModel(for: activeModel.provider.next) }
+    var startupModel: AssistantModel { modelPreference.value() }
+    var canSwitchModel: Bool {
+        !isSwitchingModel && !isConnecting && !isStartingClient && !isResettingConversation
+            && !isChangingWorkingDirectory && !isShuttingDown
+    }
+
+    func defaultModel(for provider: AssistantProvider) -> AssistantModel {
+        modelPreference.model(for: provider)
+    }
+
+    func availableModels(for provider: AssistantProvider) async throws -> [AssistantModel] {
+        try await backends[provider]!.availableModels()
+    }
+
+    /// A different model starts a fresh thread. Saving the active model as
+    /// the default must leave the transcript and any in-flight turn alone.
+    func switchModel(to model: AssistantModel? = nil, makeDefault: Bool = false) async {
+        let target = model ?? nextModel
+        guard canSwitchModel else { return }
+        if makeDefault { modelPreference.save(target) }
+        guard target != activeModel else { return }
 
         isSwitchingModel = true
         defer {
@@ -139,6 +153,9 @@ final class ChatViewModel: ObservableObject {
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectAttempt = 0
+        loginTimeoutTask?.cancel()
+        loginTimeoutTask = nil
+        isConnecting = false
 
         invalidateVoiceInput()
         await cancelVoiceRecording()
@@ -155,7 +172,8 @@ final class ChatViewModel: ObservableObject {
         errorMessage = nil
         requiresAuthentication = false
 
-        activeModel = modelPreference.save(target)
+        resolvedModel = nil
+        activeModel = target
         await connect()
     }
 
@@ -209,6 +227,7 @@ final class ChatViewModel: ObservableObject {
         }
 
         do {
+            await client.setModel(activeModel)
             await client.setWorkingDirectory(selectedWorkingDirectory)
             let account = try await client.start()
             guard !isShuttingDown else { return }
@@ -673,12 +692,12 @@ final class ChatViewModel: ObservableObject {
     /// are dropped here rather than being applied to the new conversation.
     private func listenForClientEvents() {
         eventTasks.forEach { $0.cancel() }
-        eventTasks = backends.map { model, backend in
+        eventTasks = backends.map { provider, backend in
             let events = backend.events
             return Task { [weak self] in
                 for await event in events {
                     guard !Task.isCancelled else { break }
-                    guard self?.activeModel == model else { continue }
+                    guard self?.activeModel.provider == provider else { continue }
                     self?.handle(event)
                 }
             }
@@ -687,12 +706,12 @@ final class ChatViewModel: ObservableObject {
 
     private func listenForClientActivity() {
         activityTasks.forEach { $0.cancel() }
-        activityTasks = backends.map { model, backend in
+        activityTasks = backends.map { provider, backend in
             let activities = backend.activityEvents
             return Task { [weak self] in
                 for await activity in activities {
                     guard !Task.isCancelled else { break }
-                    guard self?.activeModel == model else { continue }
+                    guard self?.activeModel.provider == provider else { continue }
                     self?.handle(activity)
                 }
             }
@@ -711,6 +730,9 @@ final class ChatViewModel: ObservableObject {
         switch event {
         case .connectionStateChanged(let state):
             handleConnectionState(state)
+
+        case .modelResolved(let model):
+            if model.provider == activeModel.provider { resolvedModel = model }
 
         case .accountChanged(let account):
             if isStartingClient {
@@ -801,6 +823,7 @@ final class ChatViewModel: ObservableObject {
             activeThreadID = nil
             scheduleReconnect()
         case .starting:
+            resolvedModel = nil
             connectionStatus = .connecting
         case .ready:
             if !isStartingClient, !requiresAuthentication {
@@ -859,21 +882,19 @@ final class ChatViewModel: ObservableObject {
         activeThreadID = nil
         connectionStatus = .failed
         errorMessage = error.localizedDescription
-        if error is CodexHomeIsolationError || error is WorkingDirectoryPreferenceError {
+        switch error {
+        case is CodexHomeIsolationError, is WorkingDirectoryPreferenceError,
+             CodexAppServerError.executableNotFound, CodexAppServerError.modelUnavailable:
             shouldReconnect = false
             reconnectTask?.cancel()
             reconnectTask = nil
-        } else if case CodexAppServerError.executableNotFound = error {
-            shouldReconnect = false
-            reconnectTask?.cancel()
-            reconnectTask = nil
-        } else {
+        default:
             scheduleReconnect()
         }
     }
 
     private func scheduleReconnect() {
-        guard activeModel == .gptTerra, shouldReconnect, !isShuttingDown, !isSwitchingModel,
+        guard activeModel.provider == .openAI, shouldReconnect, !isShuttingDown, !isSwitchingModel,
               !requiresAuthentication, connectionStatus != .connected,
               reconnectTask == nil else { return }
         let delay = min(30, reconnectDelay * pow(2, Double(min(reconnectAttempt, 5))))
@@ -883,7 +904,7 @@ final class ChatViewModel: ObservableObject {
                 try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
             } catch { return }
             guard let self, !Task.isCancelled, !self.isShuttingDown,
-                  self.activeModel == .gptTerra else { return }
+                  self.activeModel.provider == .openAI else { return }
             self.reconnectTask = nil
             await self.connect()
         }

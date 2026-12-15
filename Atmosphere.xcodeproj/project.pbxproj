@@ -51,6 +51,7 @@
 		B240A8B556BAC554E65F03B2 /* PromptHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DB2DF19594BE4C6950B651 /* PromptHistoryStore.swift */; };
 		B397CDE8FB7B844EAD102597 /* ApplicationRelauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5223FDE24600BE3A95E57CEE /* ApplicationRelauncher.swift */; };
 		BE378277F9F7773251989B64 /* MarkdownMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED9E7CB100C7C24BFAE9994 /* MarkdownMessageView.swift */; };
+		CDB937844B090537A6DBAD54 /* ModelPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0238D9F61C08E81F1B4A1A3 /* ModelPickerSheet.swift */; };
 		BFBA38CB1D443240DC17B48B /* AtmosphereMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93E9C0CA1F6FF67DFD1B14EC /* AtmosphereMark.swift */; };
 		C3C7740980F1F986A453D7DC /* OverlayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7B1227901F56F729E14262 /* OverlayController.swift */; };
 		C5860CC5C93411BCEBA84303 /* JSONLineDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A59BA723E9E3AF8B218E0FE /* JSONLineDecoderTests.swift */; };
@@ -123,6 +124,7 @@
 		BD9679BC7B6550FB127593D2 /* OverlayPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayPanel.swift; sourceTree = "<group>"; };
 		BE06882C55DAA8E3886619DF /* ClaudeCodeClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeCodeClientTests.swift; sourceTree = "<group>"; };
 		BED9E7CB100C7C24BFAE9994 /* MarkdownMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownMessageView.swift; sourceTree = "<group>"; };
+		C0238D9F61C08E81F1B4A1A3 /* ModelPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPickerSheet.swift; sourceTree = "<group>"; };
 		C1701FFB48F2B76B76273630 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		C3E432D4ACEC4C27336A76FC /* AssistantModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantModel.swift; sourceTree = "<group>"; };
 		C6C16ECCD7220945ADACA919 /* OverlayOpacityPreferenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayOpacityPreferenceTests.swift; sourceTree = "<group>"; };
@@ -206,6 +208,7 @@
 				09C2476E54F8F91399C6440B /* ComposerTextView.swift */,
 				1FB76AC2C44C19E3ACDC4B78 /* DesignSystem.swift */,
 				BED9E7CB100C7C24BFAE9994 /* MarkdownMessageView.swift */,
+				C0238D9F61C08E81F1B4A1A3 /* ModelPickerSheet.swift */,
 				8076DC2503C2CBAE997BE31E /* OverlayChrome.swift */,
 				550ABCFC1C77ECEF60EC5B42 /* SkyBackdrop.swift */,
 			);
@@ -438,6 +441,7 @@
 				7CE554E724C5DBF187F2F0A2 /* GlobalHotKey.swift in Sources */,
 				4DBB937BDFDFF54BB5CA04D5 /* JSONLineDecoder.swift in Sources */,
 				BE378277F9F7773251989B64 /* MarkdownMessageView.swift in Sources */,
+				CDB937844B090537A6DBAD54 /* ModelPickerSheet.swift in Sources */,
 				2C026B162D5464E03DFEFE90 /* MicrophoneRecorder.swift in Sources */,
 				4C3011B082941E6485035A85 /* OverlayChrome.swift in Sources */,
 				C3C7740980F1F986A453D7DC /* OverlayController.swift in Sources */,
@@ -555,7 +559,7 @@
 				CODE_SIGN_ENTITLEMENTS = Atmosphere/Atmosphere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -564,7 +568,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.5.1;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.unlikefraction.atmosphere;
 				PRODUCT_NAME = Atmosphere;
 				SDKROOT = macosx;
@@ -578,7 +582,7 @@
 				CODE_SIGN_ENTITLEMENTS = Atmosphere/Atmosphere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -587,7 +591,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.5.1;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.unlikefraction.atmosphere;
 				PRODUCT_NAME = Atmosphere;
 				SDKROOT = macosx;

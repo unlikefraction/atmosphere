@@ -82,7 +82,6 @@ struct ChatView: View {
                     onResolvePermission: resolvePermission,
                     onNewConversation: beginNewConversation,
                     onSwitchModel: {
-                        resetComposer()
                         Task { await viewModel.switchModel() }
                     },
                     onClearAndHide: clearAndHide,
@@ -91,8 +90,18 @@ struct ChatView: View {
                 )
             }
             .clipShape(RoundedRectangle(cornerRadius: Atmo.Radius.panel, style: .continuous))
+            .disabled(chrome.isModelPickerVisible)
+            .accessibilityHidden(chrome.isModelPickerVisible)
 
-            if chrome.isShortcutsVisible {
+            if chrome.isModelPickerVisible {
+                ModelPickerSheet(viewModel: viewModel, phase: skyPhase) { selection, makeDefault in
+                    chrome.isModelPickerVisible = false
+                    guard let selection else { return }
+                    Task { await viewModel.switchModel(to: selection, makeDefault: makeDefault) }
+                }
+                .transition(.opacity)
+                .zIndex(2)
+            } else if chrome.isShortcutsVisible {
                 ShortcutsSheet(phase: skyPhase) { chrome.isShortcutsVisible = false }
                     .transition(
                         .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
@@ -105,6 +114,10 @@ struct ChatView: View {
         .animation(motion(Atmo.Motion.content), value: statusLineVisible)
         .animation(motion(Atmo.Motion.content), value: viewModel.pendingAttachments.map(\.id))
         .animation(motion(Atmo.Motion.quick), value: chrome.isShortcutsVisible)
+        .animation(motion(Atmo.Motion.quick), value: chrome.isModelPickerVisible)
+        .onChange(of: chrome.isModelPickerVisible) { _, visible in
+            composerFocused = !visible && isOverlayVisible
+        }
         .onAppear {
             history = historyStore.load()
             reportPreferredHeight()
@@ -129,6 +142,7 @@ struct ChatView: View {
             shouldSubmitAfterCapture = false
             inputInteractionGeneration &+= 1
             chrome.isShortcutsVisible = false
+            chrome.isModelPickerVisible = false
             didCopyLastAnswer = false
         }
         .onReceive(NotificationCenter.default.publisher(for: .atmosphereToggleVoiceInput)) { _ in
@@ -146,7 +160,7 @@ struct ChatView: View {
             }
         }
         .onChange(of: viewModel.canSend) { _, canSend in
-            if canSend {
+            if canSend && !chrome.isModelPickerVisible {
                 composerFocused = true
             }
         }
@@ -181,7 +195,7 @@ struct ChatView: View {
                 isFocused: $composerFocused,
                 measuredHeight: $composerHeight,
                 selectAllGeneration: selectAllGeneration,
-                isEnabled: viewModel.canSend,
+                isEnabled: viewModel.canSend && !chrome.isModelPickerVisible,
                 font: Atmo.Font.prompt,
                 placeholder: placeholder,
                 onSubmit: send,
@@ -431,7 +445,7 @@ struct ChatView: View {
     /// holds. The conversation tracks its own content so a two-line answer
     /// does not open a half-empty window.
     private var bodyHeight: CGFloat {
-        guard !chrome.isShortcutsVisible else {
+        guard !chrome.isShortcutsVisible && !chrome.isModelPickerVisible else {
             return max(naturalBodyHeight, Atmo.Metric.shortcutsHeight)
         }
         return naturalBodyHeight
@@ -449,7 +463,8 @@ struct ChatView: View {
         !viewModel.messages.isEmpty ||
             viewModel.requiresAuthentication ||
             viewModel.errorMessage != nil ||
-            chrome.isShortcutsVisible
+            chrome.isShortcutsVisible ||
+            chrome.isModelPickerVisible
     }
 
     private var preferredHeight: CGFloat {
@@ -484,7 +499,6 @@ struct ChatView: View {
         case .newConversation:
             beginNewConversation()
         case .switchModel:
-            resetComposer()
             Task { await viewModel.switchModel() }
         case .clearAndHide:
             clearAndHide()
@@ -532,8 +546,9 @@ struct ChatView: View {
     // MARK: - Sending
 
     private var canSubmit: Bool {
-        (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            !viewModel.pendingAttachments.isEmpty) &&
+        !chrome.isModelPickerVisible &&
+            (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                !viewModel.pendingAttachments.isEmpty) &&
             viewModel.canSend &&
             !viewModel.isPreparingVoice &&
             !viewModel.isRecordingVoice &&
@@ -676,7 +691,7 @@ private struct FooterBar: View {
                 .allowsHitTesting(false)
 
             ConnectionDot(status: viewModel.connectionStatus)
-                .help("\(viewModel.activeModel.providerName): \(viewModel.connectionStatus.label)")
+                .help("\(viewModel.activeModel.provider.name): \(viewModel.connectionStatus.label)")
                 .allowsHitTesting(false)
 
             if showsCopyConfirmation {
@@ -688,20 +703,23 @@ private struct FooterBar: View {
                     .allowsHitTesting(false)
             } else {
                 Button {
-                    onSwitchModel()
+                    chrome.isModelPickerVisible = true
                 } label: {
                     HStack(spacing: 4) {
                         if viewModel.isSwitchingModel {
                             ProgressView().controlSize(.mini).scaleEffect(0.6).frame(width: 10, height: 10)
                         }
-                        Text(viewModel.activeModel.shortTitle)
-                            .fixedSize()
+                        Text(viewModel.modelTitle)
+                            .lineLimit(1)
+                            .frame(maxWidth: 145)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                     }
                 }
                 .buttonStyle(AtmoFooterButtonStyle())
-                .disabled(viewModel.isSwitchingModel)
-                .help(viewModel.activeModel.helpText)
-                .accessibilityLabel("Answer model, \(viewModel.activeModel.shortTitle). Switch with Command M")
+                .disabled(viewModel.isSwitchingModel || viewModel.isRecordingVoice || viewModel.isTranscribingVoice)
+                .help("Choose a model or set a default. ⌘M switches providers.")
+                .accessibilityLabel("Choose model, \(viewModel.modelTitle), High effort")
             }
 
             FolderChip(
@@ -765,7 +783,7 @@ private struct FooterBar: View {
                 Button("Clear and Hide", systemImage: "eraser", action: onClearAndHide)
                 Divider()
                 Button(
-                    "Switch to \(viewModel.activeModel.next.menuTitle)",
+                    "Switch to \(viewModel.nextModel.title) · High",
                     systemImage: "arrow.triangle.2.circlepath",
                     action: onSwitchModel
                 )

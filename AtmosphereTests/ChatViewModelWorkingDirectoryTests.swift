@@ -148,13 +148,51 @@ final class ChatViewModelReconnectTests: XCTestCase {
         suiteName = "ChatViewModelReconnectTests-\(UUID().uuidString)"
         userDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         userDefaults.removePersistentDomain(forName: suiteName)
-        AssistantModelPreference(userDefaults: userDefaults).save(.gptTerra)
+        AssistantModelPreference(userDefaults: userDefaults).save(.latestAstra)
     }
 
     override func tearDownWithError() throws {
         userDefaults?.removePersistentDomain(forName: suiteName)
         userDefaults = nil
         suiteName = nil
+    }
+
+    func testModelPickerUsesOneBackendPerProviderAndCanSaveWithoutResetting() async throws {
+        let openAI = ReconnectTestBackend(outcomes: [.ready])
+        let anthropic = ReconnectTestBackend(outcomes: [.ready])
+        let preferences = AssistantModelPreference(userDefaults: userDefaults)
+        let viewModel = ChatViewModel(
+            client: openAI, claudeClient: anthropic, modelPreference: preferences,
+            workingDirectoryPreference: WorkingDirectoryPreference(userDefaults: userDefaults)
+        )
+        await viewModel.connect()
+        await waitUntil { viewModel.canSend }
+        let sol = AssistantModel(provider: .openAI, id: "gpt-6.2-sol")
+        await viewModel.switchModel(to: sol)
+        await waitUntil { viewModel.canSend }
+        let configured = await openAI.model
+        XCTAssertEqual(configured, sol)
+        XCTAssertEqual(preferences.value(), .latestAstra)
+        viewModel.send("Keep this chat")
+        await waitUntil { viewModel.messages.last?.text == "Partial response" }
+        await viewModel.switchModel(to: sol, makeDefault: true)
+        XCTAssertEqual(preferences.value(), sol)
+        XCTAssertEqual(viewModel.messages.last?.text, "Partial response")
+        let starts = await openAI.startCount
+        XCTAssertEqual(starts, 2)
+        await viewModel.switchModel()
+        await waitUntil { viewModel.canSend }
+        XCTAssertEqual(viewModel.activeModel, .latestOpus)
+        let claudeSelection = await anthropic.model
+        XCTAssertEqual(claudeSelection, .latestOpus)
+        XCTAssertTrue(viewModel.messages.isEmpty)
+        await viewModel.switchModel()
+        await waitUntil { viewModel.canSend }
+        XCTAssertEqual(viewModel.activeModel, sol)
+        await openAI.failConnection()
+        await waitUntil { await openAI.startCount == 4 && viewModel.canSend }
+        XCTAssertEqual(viewModel.activeModel, sol)
+        await viewModel.shutdown()
     }
 
     func testTransientStartupFailuresRetryUntilReadyToSend() async throws {
@@ -364,6 +402,7 @@ private actor ReconnectTestBackend: AssistantBackend {
     private let outcomes: [StartOutcome]
     private(set) var startCount = 0
     private(set) var sendCount = 0
+    private(set) var model: AssistantModel?
 
     init(outcomes: [StartOutcome]) {
         self.outcomes = outcomes
@@ -375,6 +414,8 @@ private actor ReconnectTestBackend: AssistantBackend {
         activityContinuation = activityStream.continuation
     }
 
+    func availableModels() async throws -> [AssistantModel] { [] }
+    func setModel(_ model: AssistantModel) { self.model = model }
     func setWorkingDirectory(_ directory: URL?) {}
 
     func start() async throws -> AssistantAccountStatus {
@@ -421,7 +462,6 @@ private actor ReconnectTestBackend: AssistantBackend {
     func resetConversation() async throws -> String? { "test-thread" }
 
     func stop() {
-        eventContinuation.finish()
-        activityContinuation.finish()
+        eventContinuation.yield(.connectionStateChanged(.stopped))
     }
 }

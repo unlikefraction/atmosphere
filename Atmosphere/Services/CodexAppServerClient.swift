@@ -58,6 +58,7 @@ enum AssistantConnectionState: Equatable, Sendable {
 
 enum AssistantEvent: Equatable, Sendable {
     case connectionStateChanged(AssistantConnectionState)
+    case modelResolved(AssistantModel)
     case accountChanged(AssistantAccountStatus)
     case accountUpdated(authMode: String?, planType: String?)
     case loginCompleted(loginID: String?, success: Bool, error: String?)
@@ -114,6 +115,7 @@ struct AssistantActivity: Equatable, Sendable {
 
 enum CodexAppServerError: Error, Equatable, LocalizedError {
     case executableNotFound(searchedPaths: [String])
+    case modelUnavailable(String)
     case connectionStarting
     case notConnected
     case authenticationRequired
@@ -130,6 +132,8 @@ enum CodexAppServerError: Error, Equatable, LocalizedError {
         switch self {
         case .executableNotFound(let searchedPaths):
             return "Could not find the official Codex executable. Checked: \(searchedPaths.joined(separator: ", "))."
+        case .modelUnavailable(let title):
+            return "\(title) is unavailable on High. Update ChatGPT or Codex, or choose another model in the footer."
         case .connectionStarting:
             return "The ChatGPT connection is still starting."
         case .notConnected:
@@ -689,12 +693,45 @@ struct AssistantActivityTracker {
     }
 }
 
+enum CodexModelCatalog {
+    static func load(fetchPage: (JSONObject) async throws -> JSONObject) async throws -> [AssistantModel] {
+        var params: JSONObject = ["includeHidden": false, "limit": 100]
+        var cursors = Set<String>()
+        var models: [AssistantModel] = []
+        while true {
+            let page = try await fetchPage(params)
+            guard let entries = page["data"] as? [JSONObject] else {
+                throw CodexAppServerError.invalidResponse("model/list omitted data")
+            }
+            for entry in entries {
+                guard entry["hidden"] as? Bool != true,
+                      let id = (entry["model"] ?? entry["id"]) as? String,
+                      let model = AssistantModel.version(id, for: .openAI),
+                      let efforts = entry["supportedReasoningEfforts"] as? [JSONObject],
+                      efforts.contains(where: { $0["reasoningEffort"] as? String == AssistantModel.effort }),
+                      !models.contains(model) else { continue }
+                models.append(model)
+            }
+            guard let cursor = page["nextCursor"] as? String, !cursor.isEmpty else { return models }
+            guard cursors.insert(cursor).inserted else {
+                throw CodexAppServerError.invalidResponse("model/list repeated a cursor")
+            }
+            params["cursor"] = cursor
+        }
+    }
+
+    static func resolve(_ choice: AssistantModel, in models: [AssistantModel]) throws -> AssistantModel {
+        if choice == .latestAstra, let astra = AssistantModel.newestAstra(in: models) { return astra }
+        if models.contains(choice) { return choice }
+        throw CodexAppServerError.modelUnavailable(choice.title)
+    }
+}
+
 enum CodexAppServerRequestBuilder {
-    static let model = "gpt-6.1-terra"
-    static let effort = "medium"
     static let reasoningSummary = "concise"
 
     static func threadStartParameters(
+        model: AssistantModel,
         workingDirectory: URL,
         developerInstructions: String
     ) -> JSONObject {
@@ -704,9 +741,9 @@ enum CodexAppServerRequestBuilder {
             "sandbox": "danger-full-access",
             "approvalPolicy": "never",
             "developerInstructions": developerInstructions,
-            "model": model,
+            "model": model.id,
             "config": [
-                "model_reasoning_effort": effort,
+                "model_reasoning_effort": AssistantModel.effort,
                 "model_reasoning_summary": reasoningSummary,
                 "allow_login_shell": true,
                 "web_search": "live",
@@ -737,6 +774,7 @@ enum CodexAppServerRequestBuilder {
     }
 
     static func turnStartParameters(
+        model: AssistantModel,
         threadID: String,
         userInput: [JSONObject],
         workingDirectory: URL
@@ -747,8 +785,8 @@ enum CodexAppServerRequestBuilder {
             "cwd": workingDirectory.path,
             "approvalPolicy": "never",
             "sandboxPolicy": ["type": "dangerFullAccess"],
-            "model": model,
-            "effort": effort,
+            "model": model.id,
+            "effort": AssistantModel.effort,
             "summary": reasoningSummary
         ]
     }
@@ -860,6 +898,7 @@ actor CodexAppServerClient {
     private var activeLoginID: String?
     private var activityTracker = AssistantActivityTracker()
     private var preferredWorkingDirectory: URL?
+    private var selectedModel: AssistantModel = .latestAstra
 
     init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
@@ -896,11 +935,44 @@ actor CodexAppServerClient {
         preferredWorkingDirectory = directory?.standardizedFileURL
     }
 
+    func setModel(_ model: AssistantModel) {
+        selectedModel = model
+    }
+
+    func availableModels() async throws -> [AssistantModel] {
+        if isInitialized, process?.isRunning == true {
+            return try await listModels()
+        }
+        // Browsing from Claude must not start a conversation or emit events
+        // into the active chat. Use a short-lived connection for discovery.
+        return try await CodexAppServerClient(configuration: configuration).probeModels()
+    }
+
+    private func probeModels() async throws -> [AssistantModel] {
+        defer { stop() }
+        let status = try await start(openThread: false)
+        guard status.canStartConversation else { throw CodexAppServerError.authenticationRequired }
+        return try await listModels()
+    }
+
+    private func listModels() async throws -> [AssistantModel] {
+        try await CodexModelCatalog.load { params in
+            try await request(method: "model/list", params: params)
+        }
+    }
+
     /// Starts a private official `codex app-server` using the user's existing
     /// Codex/ChatGPT credentials, performs the required handshake, reads the
     /// account, and creates an in-memory conversation when possible.
     @discardableResult
     func start() async throws -> AssistantAccountStatus {
+        try await start(openThread: true)
+    }
+
+    private func start(openThread: Bool) async throws -> AssistantAccountStatus {
+        // Process termination and its callback can race a new request.
+        // Never reuse an initialized connection whose child has already exited.
+        if isInitialized, process?.isRunning != true { stop() }
         if isInitialized {
             let status: AssistantAccountStatus
             if let accountStatus {
@@ -912,7 +984,7 @@ actor CodexAppServerClient {
             // A recoverable account refresh failure leaves the private app
             // server running. Re-announce its usable thread on Retry so the UI
             // cannot remain connected while still lacking a send target.
-            if status.canStartConversation {
+            if openThread, status.canStartConversation {
                 let readyThreadID = try await ensureThread()
                 eventContinuation.yield(.threadReady(threadID: readyThreadID))
             }
@@ -953,7 +1025,7 @@ actor CodexAppServerClient {
             isInitialized = true
 
             let status = try await readAccount()
-            if status.canStartConversation {
+            if openThread, status.canStartConversation {
                 _ = try await ensureThread()
             }
             guard connectionGeneration == startupGeneration else {
@@ -997,7 +1069,7 @@ actor CodexAppServerClient {
     /// URL with `NSWorkspace`; the app server owns the localhost callback and
     /// emits `loginCompleted` when the browser flow finishes.
     func startManagedChatGPTLogin() async throws -> CodexLoginChallenge {
-        if !isInitialized {
+        if !isInitialized || process?.isRunning != true {
             _ = try await start()
         }
 
@@ -1064,7 +1136,7 @@ actor CodexAppServerClient {
             ])
         }
 
-        if !isInitialized {
+        if !isInitialized || process?.isRunning != true {
             _ = try await start()
         }
         guard accountStatus?.canStartConversation == true else {
@@ -1086,9 +1158,16 @@ actor CodexAppServerClient {
         isStartingTurn = true
         defer { isStartingTurn = false }
 
+        // The app may stay open for days. Resolve again before a follow-up,
+        // without replaying a turn that has already been submitted.
+        let model = try CodexModelCatalog.resolve(selectedModel, in: await listModels())
+        guard conversationGeneration == turnGeneration, self.threadID == threadID,
+              !isResettingConversation else { throw CodexAppServerError.conversationReplaced }
+        eventContinuation.yield(.modelResolved(model))
         let result = try await request(
             method: "turn/start",
             params: CodexAppServerRequestBuilder.turnStartParameters(
+                model: model,
                 threadID: threadID,
                 userInput: userInput,
                 workingDirectory: workingDirectory
@@ -1234,7 +1313,11 @@ actor CodexAppServerClient {
             paths.append((override as NSString).expandingTildeInPath)
         }
 
-        paths.append("/Applications/ChatGPT.app/Contents/Resources/codex")
+        for app in ["ChatGPT", "Codex"] {
+            let resources = "/Applications/\(app).app/Contents/Resources"
+            paths.append("\(resources)/codex-cli/bin/codex")
+            paths.append("\(resources)/codex")
+        }
 
         if let path = environment["PATH"] {
             paths.append(contentsOf: path.split(separator: ":").map {
@@ -1688,10 +1771,14 @@ actor CodexAppServerClient {
         let threadGeneration = conversationGeneration
 
         let workingDirectory = try conversationWorkingDirectory()
-
+        let model = try CodexModelCatalog.resolve(selectedModel, in: await listModels())
+        guard conversationGeneration == threadGeneration else {
+            throw CodexAppServerError.conversationReplaced
+        }
         let result = try await request(
             method: "thread/start",
             params: CodexAppServerRequestBuilder.threadStartParameters(
+                model: model,
                 workingDirectory: workingDirectory,
                 developerInstructions: Self.generalAssistantInstructions
             )
@@ -1705,6 +1792,7 @@ actor CodexAppServerClient {
             throw CodexAppServerError.conversationReplaced
         }
         threadID = newThreadID
+        eventContinuation.yield(.modelResolved(model))
         eventContinuation.yield(.threadReady(threadID: newThreadID))
         return newThreadID
     }

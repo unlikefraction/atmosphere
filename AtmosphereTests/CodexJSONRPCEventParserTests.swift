@@ -158,9 +158,10 @@ final class CodexJSONRPCEventParserTests: XCTestCase {
         }
     }
 
-    func testThreadStartParametersPinTerraMediumAndConciseSummary() throws {
+    func testThreadStartParametersUseResolvedAstraHighAndConciseSummary() throws {
         let directory = URL(fileURLWithPath: "/tmp/atmosphere-assistant")
         let params = CodexAppServerRequestBuilder.threadStartParameters(
+            model: AssistantModel(provider: .openAI, id: "gpt-6.3-astra"),
             workingDirectory: directory,
             developerInstructions: "Be concise."
         )
@@ -170,8 +171,8 @@ final class CodexJSONRPCEventParserTests: XCTestCase {
         let apps = try XCTUnwrap(config["apps"] as? JSONObject)
         let defaultApp = try XCTUnwrap(apps["_default"] as? JSONObject)
 
-        XCTAssertEqual(params["model"] as? String, "gpt-6.1-terra")
-        XCTAssertEqual(config["model_reasoning_effort"] as? String, "medium")
+        XCTAssertEqual(params["model"] as? String, "gpt-6.3-astra")
+        XCTAssertEqual(config["model_reasoning_effort"] as? String, "high")
         XCTAssertEqual(config["model_reasoning_summary"] as? String, "concise")
         XCTAssertEqual(config["allow_login_shell"] as? Bool, true)
         XCTAssertEqual(config["web_search"] as? String, "live")
@@ -212,6 +213,7 @@ final class CodexJSONRPCEventParserTests: XCTestCase {
         let directory = URL(fileURLWithPath: "/tmp/atmosphere-assistant")
         let input: [JSONObject] = [["type": "text", "text": "Hello"]]
         let params = CodexAppServerRequestBuilder.turnStartParameters(
+            model: AssistantModel(provider: .openAI, id: "gpt-6.3-astra"),
             threadID: "thread-1",
             userInput: input,
             workingDirectory: directory
@@ -221,8 +223,8 @@ final class CodexJSONRPCEventParserTests: XCTestCase {
         XCTAssertEqual(params["threadId"] as? String, "thread-1")
         XCTAssertEqual(params["cwd"] as? String, directory.path)
         XCTAssertEqual(params["approvalPolicy"] as? String, "never")
-        XCTAssertEqual(params["model"] as? String, "gpt-6.1-terra")
-        XCTAssertEqual(params["effort"] as? String, "medium")
+        XCTAssertEqual(params["model"] as? String, "gpt-6.3-astra")
+        XCTAssertEqual(params["effort"] as? String, "high")
         XCTAssertEqual(params["summary"] as? String, "concise")
         XCTAssertEqual(sandbox["type"] as? String, "dangerFullAccess")
         XCTAssertNil(sandbox["networkAccess"])
@@ -360,5 +362,89 @@ final class CodexJSONRPCEventParserTests: XCTestCase {
                 )
             )
         )
+    }
+}
+
+final class CodexModelCatalogTests: XCTestCase {
+    private func entry(_ id: String, high: Bool = true, hidden: Bool = false) -> JSONObject {
+        [
+            "model": id,
+            "hidden": hidden,
+            "supportedReasoningEfforts": [["reasoningEffort": high ? "high" : "medium"]]
+        ]
+    }
+
+    func testLoadsAllPagesAndComparesAstraVersionsNumerically() async throws {
+        var requests = 0
+        let models = try await CodexModelCatalog.load { params in
+            requests += 1
+            XCTAssertEqual(params["includeHidden"] as? Bool, false)
+            if requests == 1 {
+                XCTAssertNil(params["cursor"])
+                return [
+                    "data": [entry("gpt-6.9-astra"), entry("gpt-7-astra", high: false), entry("gpt-8-sol")],
+                    "nextCursor": "second"
+                ]
+            }
+            XCTAssertEqual(params["cursor"] as? String, "second")
+            return ["data": [
+                entry("gpt-6.10-astra"), entry("gpt-6-astra"), entry("gpt-8-astra", hidden: true),
+                entry("gpt-6.9-astra"), entry("gpt-9-astra-preview"), entry("codex-auto-review")
+            ]]
+        }
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(models.count, 5)
+        let latest = try CodexModelCatalog.resolve(.latestAstra, in: models)
+        XCTAssertEqual(latest.id, "gpt-6.10-astra")
+        XCTAssertEqual(latest.title, "GPT‑6.10 Astra")
+        let sol = AssistantModel(provider: .openAI, id: "gpt-8-sol")
+        XCTAssertEqual(try CodexModelCatalog.resolve(sol, in: models), sol)
+    }
+
+    func testLatestTracksNewVersionsAndPinnedModelStaysFixed() throws {
+        let astra = AssistantModel(provider: .openAI, id: "gpt-6.3-astra")
+        let newer = AssistantModel(provider: .openAI, id: "gpt-7-astra")
+        XCTAssertEqual(try CodexModelCatalog.resolve(.latestAstra, in: [astra]), astra)
+        XCTAssertEqual(try CodexModelCatalog.resolve(.latestAstra, in: [newer, astra]), newer)
+        XCTAssertEqual(try CodexModelCatalog.resolve(astra, in: [newer, astra]), astra)
+        XCTAssertThrowsError(try CodexModelCatalog.resolve(astra, in: [newer]))
+    }
+
+    func testNoHighAstraDoesNotSilentlySelectAnotherFamily() async throws {
+        let models = try await CodexModelCatalog.load { _ in
+            ["data": [entry("gpt-6.1-terra"), entry("gpt-6.3-astra", high: false)]]
+        }
+        XCTAssertThrowsError(try CodexModelCatalog.resolve(.latestAstra, in: models)) { error in
+            XCTAssertEqual(error as? CodexAppServerError, .modelUnavailable("Latest Astra"))
+        }
+    }
+
+    func testRepeatedCursorFailsInsteadOfHanging() async {
+        do {
+            _ = try await CodexModelCatalog.load { _ in ["data": [], "nextCursor": "same"] }
+            XCTFail("A repeated cursor should stop discovery")
+        } catch {
+            XCTAssertEqual(error as? CodexAppServerError, .invalidResponse("model/list repeated a cursor"))
+        }
+    }
+
+    private final class ExecutableFileManager: FileManager {
+        override func isExecutableFile(atPath path: String) -> Bool {
+            path.hasSuffix("/codex")
+        }
+    }
+
+    func testNewChatGPTBundlePreferredOverPATHAndHonorsOverride() throws {
+        let suite = "CodexDiscovery-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func discover() throws -> String {
+            try CodexAppServerClient.discoverExecutableURL(
+                userDefaults: defaults, environment: ["PATH": "/test/bin"], fileManager: ExecutableFileManager()
+            ).path
+        }
+        XCTAssertEqual(try discover(), "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+        defaults.set("/custom/codex", forKey: CodexAppServerClient.executableOverrideDefaultsKey)
+        XCTAssertEqual(try discover(), "/custom/codex")
     }
 }

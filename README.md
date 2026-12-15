@@ -48,14 +48,20 @@ reaching for the trackpad.
   <img src="Docs/screenshots/conversation.png" width="820" alt="A conversation, with the prompt at the bottom">
 </p>
 
-## Two answer models
+## Choosing a model
 
-`⌘M` switches between them; the footer names the one in use.
+Click the model name in the footer to see OpenAI and Anthropic models.
+**Use Model** tries a selection without changing your defaults. **Set as
+Default** saves it for that provider and opens it when you launch Atmosphere.
+`⌘M` switches between the two providers' saved choices.
 
-| Model | Runs through |
+| Default model | Runs through |
 | --- | --- |
-| **GPT‑6.1 Terra** · medium reasoning · default | the installed Codex app server, using ChatGPT sign-in |
-| **Claude Opus 5.5** · light thinking | the Claude Code CLI |
+| **Latest Astra** · High · initial choice | OpenAI through Codex with ChatGPT sign-in |
+| **Latest Opus** · High | Anthropic through Claude Code |
+
+Choose a numbered model to stay on that version. Choose **Latest Astra** or
+**Latest Opus** to pick up new releases as your installed tools offer them.
 
 Both are local, first-party command-line tools that you are **already signed in
 to**. Atmosphere never asks for an API key, never stores a token, and never
@@ -142,7 +148,7 @@ no `sudo`, and every step is reversible by deleting the app.
 set -euo pipefail
 tmp="$(mktemp -d)"
 curl -fsSL -o "$tmp/atmosphere.zip" \
-  https://github.com/unlikefraction/atmosphere/releases/latest/download/Atmosphere-0.5.1-macOS.zip
+  https://github.com/unlikefraction/atmosphere/releases/latest/download/Atmosphere-0.6.0-macOS.zip
 ditto -x -k "$tmp/atmosphere.zip" "$tmp"
 rm -rf /Applications/Atmosphere.app
 ditto "$tmp/Atmosphere.app" /Applications/Atmosphere.app
@@ -170,10 +176,10 @@ the supported path.
 ## Requirements
 
 - macOS 14 (Sonoma) or newer, Apple silicon or Intel
-- At least one answer model:
-  - **GPT‑6.1 Terra** — an installed Codex CLI or the `codex` runtime bundled
+- At least one provider:
+  - **OpenAI** — an installed Codex CLI or the `codex` runtime bundled
     with the [ChatGPT desktop app](https://openai.com/chatgpt/download/), signed in.
-  - **Claude Opus 5.5** — the [Claude Code CLI](https://claude.com/claude-code),
+  - **Anthropic** — the [Claude Code CLI](https://claude.com/claude-code),
     signed in (`claude` on your `PATH`).
 - **Voice input is optional** and needs a [Deepgram](https://deepgram.com) API
   key in `~/.atmosphere/deepgram-api-key` — see [Deepgram voice setup](#deepgram-voice-setup).
@@ -218,7 +224,7 @@ Press `⌘/` for the full sheet inside the app.
 | `` ` `` | Attach a silent screenshot |
 | `Return` | Send · `⇧Return` inserts a newline |
 | `Esc` | Hide |
-| `⌘M` | Switch answer model |
+| `⌘M` | Switch to the other provider's default model |
 | `⌘N` | New conversation |
 | `⌘⌫` | Clear and hide |
 | `⌘L` | Focus the prompt and select it |
@@ -326,13 +332,16 @@ empty or unreliable, Atmosphere reports that no text was detected.
 
 ## Switching models
 
-`⌘M` moves between the two engines: `codex app-server` over a private stdio
-pipe, and `claude --print` in streaming-input mode.
+Open the footer picker to see the versions each installed tool reports. The
+checkmark shows your selection. **Default** marks the saved choice for each
+provider and **On launch** marks the one Atmosphere starts with. Model access
+depends on your sign-in and plan. You can open the picker even if a provider
+is offline.
 
-A conversation belongs to one engine. Switching ends the current thread, starts
-the other engine, and clears the transcript — leaving the answers on screen
-would imply the new model can see them, and it cannot. The choice persists
-across launches.
+Switching models starts a new chat and clears the previous transcript. Saving
+the active selection as the default keeps the current chat intact. Press
+`Esc` to close the picker without changing anything. A temporary choice or
+`⌘M` leaves both saved defaults in place.
 
 ## Claude connection
 
@@ -342,7 +351,12 @@ question would undo the point of a keyboard-first overlay. Messages go in as
 newline-delimited JSON, events come back the same way, and the session keeps
 its context between turns.
 
-The session is launched with `--model claude-opus-5-5 --effort low`,
+The picker reads Claude Code's model list with a streaming initialization
+request. It sends no chat prompt. **Latest Opus** uses Claude Code's
+[`opus` alias](https://code.claude.com/docs/en/model-config) each time a
+session starts. Choosing a version passes its full model ID instead.
+
+The default session launches with `--model opus --effort high`,
 `--dangerously-skip-permissions`, and the default local tools, including Bash,
 Write, Edit, and the `WebSearch` and `WebFetch` tools. It can run commands,
 change files, search the web, and access the network without an approval
@@ -362,23 +376,30 @@ Finder-launched app inherits a minimal `PATH`, which is why the fallbacks exist.
 
 ## ChatGPT connection
 
-Atmosphere launches its own instance of the official `codex app-server` over a
-private standard-input/output pipe. It does not attach to the desktop app's
-private process or scrape ChatGPT cookies.
+Atmosphere starts its own `codex app-server` over a private standard-input/output
+pipe. You can leave ChatGPT closed. No running server or background service is
+required.
 
 Executable discovery prefers:
 
 1. the `AtmosphereCodexExecutablePath` user-default override;
-2. the Codex runtime included at
-   `/Applications/ChatGPT.app/Contents/Resources/codex`;
+2. the runtime bundled with ChatGPT or Codex in `/Applications`, checking
+   `Contents/Resources/codex-cli/bin/codex` and the older `Contents/Resources/codex`;
 3. `codex` on `PATH`; and
 4. common Homebrew/local installation paths.
 
 The app server reuses Codex-managed ChatGPT authentication when available. If
 sign-in is needed, Atmosphere opens the documented managed ChatGPT OAuth flow;
-it never reads or stores the resulting access token itself. Conversations are
-ephemeral, pin the default `gpt-6.1-terra` model with medium reasoning effort,
-and use `danger-full-access` with the `never` approval policy. The model can
+it never reads or stores the resulting access token itself.
+
+Before starting a thread and on every turn, Atmosphere asks Codex for its
+[available models](https://learn.chatgpt.com/docs/app-server#list-models-modellist).
+**Latest Astra** selects the highest numbered visible Astra with High effort.
+For example, GPT‑6.3 Astra takes precedence over GPT‑6.2 Astra. If your choice
+is unavailable, update ChatGPT or Codex or pick another model in the footer.
+
+Conversations are ephemeral and use `danger-full-access` with the `never`
+approval policy. The model can
 run commands, change files, and access the network as your macOS user. The
 thread works in the selected operating folder or, when none is selected, your
 home folder. macOS privacy permissions still apply. Atmosphere

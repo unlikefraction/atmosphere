@@ -24,7 +24,7 @@ enum AtmosphereCommand: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .newConversation: return "New conversation"
-        case .switchModel: return "Switch answer model"
+        case .switchModel: return "Switch provider"
         case .clearAndHide: return "Clear and hide"
         case .focusPrompt: return "Focus prompt"
         case .stopGenerating: return "Stop generating"

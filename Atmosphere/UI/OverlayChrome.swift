@@ -14,6 +14,7 @@ final class OverlayChrome: ObservableObject {
     }
 
     @Published var isShortcutsVisible = false
+    @Published var isModelPickerVisible = false
     @Published private(set) var opacity: Double
     /// Identified so two presses of the same shortcut are two distinct events.
     @Published private(set) var pendingCommand: CommandEnvelope?
@@ -38,8 +39,9 @@ final class OverlayChrome: ObservableObject {
     /// sheet must never hide the overlay in the same keystroke.
     func consumeEscape() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        if isShortcutsVisible {
+        if isShortcutsVisible || isModelPickerVisible {
             isShortcutsVisible = false
+            isModelPickerVisible = false
             lastEscapeConsumedAt = now
             return true
         }

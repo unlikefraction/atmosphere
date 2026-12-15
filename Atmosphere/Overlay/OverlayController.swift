@@ -89,13 +89,15 @@ final class OverlayController {
         }
 
         localShortcutController = OverlayLocalShortcutController(
-            onToggleAudio: {
+            onToggleAudio: { [weak self] in
+                guard self?.chrome.isModelPickerVisible == false else { return }
                 NotificationCenter.default.post(
                     name: .atmosphereToggleVoiceInput,
                     object: nil
                 )
             },
             onCaptureScreenshot: { [weak self] in
+                guard self?.chrome.isModelPickerVisible == false else { return }
                 self?.captureScreenshot()
             },
             onCommand: { [weak self] command in
@@ -107,6 +109,7 @@ final class OverlayController {
     /// Commands the panel owns. Everything else belongs to the SwiftUI tree,
     /// which holds the draft, the transcript, and the pasteboard actions.
     private func perform(_ command: AtmosphereCommand) {
+        guard !chrome.isModelPickerVisible else { return }
         switch command {
         case .chooseFolder:
             chooseWorkingDirectory()
@@ -180,6 +183,7 @@ final class OverlayController {
         localShortcutController?.setEnabled(false)
         viewModel.invalidateVoiceInput()
         chrome.isShortcutsVisible = false
+        chrome.isModelPickerVisible = false
         savePanelFrame()
         orderOutPanel(animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         NotificationCenter.default.post(name: .atmosphereOverlayDidHide, object: nil)

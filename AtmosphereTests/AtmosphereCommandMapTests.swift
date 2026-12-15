@@ -4,7 +4,20 @@ import XCTest
 @testable import Atmosphere
 
 final class AtmosphereCommandMapTests: XCTestCase {
+    @MainActor
+    func testEscapeDismissesPickerAndConsumesTheEcho() {
+        let chrome = OverlayChrome()
+        chrome.isModelPickerVisible = true
+        XCTAssertTrue(chrome.consumeEscape())
+        XCTAssertFalse(chrome.isModelPickerVisible)
+        XCTAssertTrue(chrome.consumeEscape())
+    }
+
     func testCommandKeysMapToTheirActions() {
+        XCTAssertEqual(
+            AtmosphereCommandMap.command(forKeyCode: kVK_ANSI_M, modifiers: .command),
+            .switchModel
+        )
         XCTAssertEqual(
             AtmosphereCommandMap.command(forKeyCode: kVK_ANSI_N, modifiers: .command),
             .newConversation
