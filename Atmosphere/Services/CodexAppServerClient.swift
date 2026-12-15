@@ -840,6 +840,8 @@ actor CodexAppServerClient {
         var clientTitle = "Atmosphere"
         var clientVersion: String
         var requestTimeout: TimeInterval = 30
+        var runtimeCandidates: @Sendable () throws -> [URL] = { try CodexRuntime.candidates() }
+        var homeIsolation = CodexHomeIsolation()
 
         init(
             clientVersion: String = Bundle.main.object(
@@ -970,6 +972,7 @@ actor CodexAppServerClient {
     }
 
     private func start(openThread: Bool) async throws -> AssistantAccountStatus {
+        guard !isStarting else { throw CodexAppServerError.connectionStarting }
         // Process termination and its callback can race a new request.
         // Never reuse an initialized connection whose child has already exited.
         if isInitialized, process?.isRunning != true { stop() }
@@ -991,59 +994,89 @@ actor CodexAppServerClient {
             eventContinuation.yield(.connectionStateChanged(.ready))
             return status
         }
-        guard !isStarting else { throw CodexAppServerError.connectionStarting }
-
         isStarting = true
         eventContinuation.yield(.connectionStateChanged(.starting))
 
-        var startupGeneration: UUID?
+        var startupGeneration = UUID()
+        connectionGeneration = startupGeneration
         do {
-            try spawnProcess()
-            startupGeneration = connectionGeneration
-            guard let startupGeneration else {
-                throw CodexAppServerError.processLaunchFailed("missing connection generation")
+            let candidates = try configuration.runtimeCandidates()
+            let environment: [String: String]
+            do {
+                environment = try configuration.homeIsolation.processEnvironment()
+            } catch {
+                throw CodexAppServerError.processLaunchFailed(error.localizedDescription)
             }
-
-            _ = try await request(
-                method: "initialize",
-                params: [
-                    "clientInfo": [
-                        "name": configuration.clientName,
-                        "title": configuration.clientTitle,
-                        "version": configuration.clientVersion
-                    ],
-                    "capabilities": [
-                        "experimentalApi": false,
-                        "mcpServerOpenaiFormElicitation": false
-                    ]
-                ]
-            )
-            guard connectionGeneration == startupGeneration else {
-                throw CodexAppServerError.connectionClosed(exitCode: nil, details: nil)
+            let runtimes = await CodexRuntime.newestFirst(candidates, environment: environment)
+            for (index, url) in runtimes.enumerated() {
+                guard connectionGeneration == startupGeneration else {
+                    throw CodexAppServerError.connectionClosed(exitCode: nil, details: nil)
+                }
+                try Task.checkCancellation()
+                do {
+                    try spawnProcess(executableURL: url, environment: environment, generation: startupGeneration)
+                    let status = try await initializeConnection(generation: startupGeneration, openThread: openThread)
+                    isStarting = false
+                    eventContinuation.yield(.connectionStateChanged(.ready))
+                    return status
+                } catch {
+                    // Retry launch/handshake failures and missing models, never
+                    // authentication errors, thread creation or a user's turn.
+                    guard connectionGeneration == startupGeneration, index + 1 < runtimes.count,
+                          threadID == nil, !Task.isCancelled else { throw error }
+                    if isInitialized {
+                        guard case CodexAppServerError.modelUnavailable = error else { throw error }
+                    }
+                    closeConnection(throwing: error)
+                    isStarting = true
+                    startupGeneration = UUID()
+                    connectionGeneration = startupGeneration
+                }
             }
-            try sendNotification(method: "initialized")
-            isInitialized = true
-
-            let status = try await readAccount()
-            if openThread, status.canStartConversation {
-                _ = try await ensureThread()
-            }
-            guard connectionGeneration == startupGeneration else {
-                throw CodexAppServerError.connectionClosed(exitCode: nil, details: nil)
-            }
-
-            isStarting = false
-            eventContinuation.yield(.connectionStateChanged(.ready))
-            return status
+            throw CodexAppServerError.executableNotFound(searchedPaths: [])
         } catch {
             // A stopped startup may resume after a newer connection has begun.
             // Only the generation that failed is allowed to tear itself down.
-            if startupGeneration == nil || connectionGeneration == startupGeneration {
-                isStarting = false
-                failConnection(error)
+            if connectionGeneration == startupGeneration {
+                closeConnection(throwing: error)
+                emitFailure(error)
             }
             throw error
         }
+    }
+
+    private func initializeConnection(
+        generation startupGeneration: UUID,
+        openThread: Bool
+    ) async throws -> AssistantAccountStatus {
+        _ = try await request(
+            method: "initialize",
+            params: [
+                "clientInfo": [
+                    "name": configuration.clientName,
+                    "title": configuration.clientTitle,
+                    "version": configuration.clientVersion
+                ],
+                "capabilities": [
+                    "experimentalApi": false,
+                    "mcpServerOpenaiFormElicitation": false
+                ]
+            ]
+        )
+        guard connectionGeneration == startupGeneration else {
+            throw CodexAppServerError.connectionClosed(exitCode: nil, details: nil)
+        }
+        try sendNotification(method: "initialized")
+        isInitialized = true
+
+        let status = try await readAccount()
+        if openThread, status.canStartConversation {
+            _ = try await ensureThread()
+        }
+        guard connectionGeneration == startupGeneration else {
+            throw CodexAppServerError.connectionClosed(exitCode: nil, details: nil)
+        }
+        return status
     }
 
     @discardableResult
@@ -1252,6 +1285,11 @@ actor CodexAppServerClient {
     /// Stops the child process and fails any outstanding requests. A later
     /// `start()` call creates a fresh connection and event stream continues.
     func stop() {
+        closeConnection(throwing: CodexAppServerError.connectionClosed(exitCode: nil, details: nil))
+        eventContinuation.yield(.connectionStateChanged(.stopped))
+    }
+
+    private func closeConnection(throwing error: Error) {
         let oldProcess = process
         let oldOutputHandle = outputHandle
         let oldErrorHandle = errorHandle
@@ -1292,75 +1330,24 @@ actor CodexAppServerClient {
         activityTracker.reset()
         stdoutDecoder = JSONLineDecoder()
 
-        failPendingRequests(with: CodexAppServerError.connectionClosed(exitCode: nil, details: nil))
+        failPendingRequests(with: error)
         if oldProcess?.isRunning == true {
             oldProcess?.terminate()
         }
-        eventContinuation.yield(.connectionStateChanged(.stopped))
-    }
-
-    // MARK: Executable discovery
-
-    static func discoverExecutableURL(
-        userDefaults: UserDefaults = .standard,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        fileManager: FileManager = .default
-    ) throws -> URL {
-        var paths: [String] = []
-
-        if let override = userDefaults.string(forKey: executableOverrideDefaultsKey),
-           !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            paths.append((override as NSString).expandingTildeInPath)
-        }
-
-        for app in ["ChatGPT", "Codex"] {
-            let resources = "/Applications/\(app).app/Contents/Resources"
-            paths.append("\(resources)/codex-cli/bin/codex")
-            paths.append("\(resources)/codex")
-        }
-
-        if let path = environment["PATH"] {
-            paths.append(contentsOf: path.split(separator: ":").map {
-                URL(fileURLWithPath: String($0)).appendingPathComponent("codex").path
-            })
-        }
-
-        paths.append(contentsOf: [
-            "/opt/homebrew/bin/codex",
-            "/usr/local/bin/codex",
-            "/usr/bin/codex",
-            ("~/.local/bin/codex" as NSString).expandingTildeInPath,
-            ("~/.codex/bin/codex" as NSString).expandingTildeInPath
-        ])
-
-        var seen = Set<String>()
-        let uniquePaths = paths.filter { seen.insert($0).inserted }
-
-        for path in uniquePaths where fileManager.isExecutableFile(atPath: path) {
-            return URL(fileURLWithPath: path).standardizedFileURL
-        }
-
-        throw CodexAppServerError.executableNotFound(searchedPaths: uniquePaths)
     }
 
     // MARK: Process and request plumbing
 
-    private func spawnProcess() throws {
-        let executableURL = try Self.discoverExecutableURL()
+    private func spawnProcess(executableURL: URL, environment: [String: String], generation: UUID) throws {
         let process = Process()
         let inputPipe = Pipe()
         let outputPipe = Pipe()
         let errorPipe = Pipe()
-        let generation = UUID()
 
         process.executableURL = executableURL
         process.arguments = CodexAppServerLaunchConfiguration.arguments
         process.currentDirectoryURL = try conversationWorkingDirectory()
-        do {
-            process.environment = try CodexHomeIsolation().processEnvironment()
-        } catch {
-            throw CodexAppServerError.processLaunchFailed(error.localizedDescription)
-        }
+        process.environment = environment
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = errorPipe
@@ -1407,7 +1394,6 @@ actor CodexAppServerClient {
         self.errorHandle = errorHandle
         outputChunkContinuation = outputContinuation
         errorChunkContinuation = errorContinuation
-        connectionGeneration = generation
         stdoutDecoder = JSONLineDecoder()
         recentStandardError.removeAll(keepingCapacity: false)
 
@@ -1599,84 +1585,18 @@ actor CodexAppServerClient {
             details: details
         )
 
-        connectionGeneration = nil
-        outputHandle?.readabilityHandler = nil
-        errorHandle?.readabilityHandler = nil
-        outputChunkContinuation?.finish()
-        errorChunkContinuation?.finish()
-        outputReadTask?.cancel()
-        errorReadTask?.cancel()
-        try? inputHandle?.close()
-        try? outputHandle?.close()
-        try? errorHandle?.close()
-
-        process = nil
-        inputHandle = nil
-        outputHandle = nil
-        errorHandle = nil
-        outputChunkContinuation = nil
-        errorChunkContinuation = nil
-        outputReadTask = nil
-        errorReadTask = nil
-        isInitialized = false
-        isStarting = false
-        isStartingThread = false
-        isStartingTurn = false
-        isResettingConversation = false
-        isRefreshingAccount = false
-        conversationGeneration &+= 1
-        accountStatus = nil
-        threadID = nil
-        activeTurnID = nil
-        completedTurnIDs.removeAll()
-        activeLoginID = nil
-        activityTracker.reset()
-        failPendingRequests(with: error)
-        eventContinuation.yield(.connectionStateChanged(.failed(error.localizedDescription)))
+        failConnection(error)
     }
 
     private func failConnection(_ error: Error) {
-        let message = error.localizedDescription
-        let oldProcess = process
-
-        connectionGeneration = nil
-        outputHandle?.readabilityHandler = nil
-        errorHandle?.readabilityHandler = nil
-        outputChunkContinuation?.finish()
-        errorChunkContinuation?.finish()
-        outputReadTask?.cancel()
-        errorReadTask?.cancel()
-        try? inputHandle?.close()
-        try? outputHandle?.close()
-        try? errorHandle?.close()
-
-        process = nil
-        inputHandle = nil
-        outputHandle = nil
-        errorHandle = nil
-        outputChunkContinuation = nil
-        errorChunkContinuation = nil
-        outputReadTask = nil
-        errorReadTask = nil
-        isInitialized = false
-        isStarting = false
-        isStartingThread = false
-        isStartingTurn = false
-        isResettingConversation = false
-        isRefreshingAccount = false
-        conversationGeneration &+= 1
-        accountStatus = nil
-        threadID = nil
-        activeTurnID = nil
-        completedTurnIDs.removeAll()
-        activeLoginID = nil
-        activityTracker.reset()
-
-        failPendingRequests(with: error)
-        if oldProcess?.isRunning == true {
-            oldProcess?.terminate()
+        // While initializing, let start() decide whether to try the next
+        // runtime before changing the UI state or scheduling a reconnect.
+        if isStarting && !isInitialized {
+            failPendingRequests(with: error)
+            return
         }
-        eventContinuation.yield(.connectionStateChanged(.failed(message)))
+        closeConnection(throwing: error)
+        emitFailure(error)
     }
 
     private func failPendingRequests(with error: Error) {

@@ -148,7 +148,7 @@ no `sudo`, and every step is reversible by deleting the app.
 set -euo pipefail
 tmp="$(mktemp -d)"
 curl -fsSL -o "$tmp/atmosphere.zip" \
-  https://github.com/unlikefraction/atmosphere/releases/latest/download/Atmosphere-0.6.0-macOS.zip
+  https://github.com/unlikefraction/atmosphere/releases/latest/download/Atmosphere-0.6.1-macOS.zip
 ditto -x -k "$tmp/atmosphere.zip" "$tmp"
 rm -rf /Applications/Atmosphere.app
 ditto "$tmp/Atmosphere.app" /Applications/Atmosphere.app
@@ -380,13 +380,20 @@ Atmosphere starts its own `codex app-server` over a private standard-input/outpu
 pipe. You can leave ChatGPT closed. No running server or background service is
 required.
 
-Executable discovery prefers:
+Atmosphere looks for Codex in the ChatGPT and Codex apps in `/Applications`,
+on `PATH`, and in common Homebrew and local install locations. It tries the
+newest reported CLI version first. If versions match, the bundled runtime
+gets priority. This also works when Finder leaves Homebrew off `PATH`.
 
-1. the `AtmosphereCodexExecutablePath` user-default override;
-2. the runtime bundled with ChatGPT or Codex in `/Applications`, checking
-   `Contents/Resources/codex-cli/bin/codex` and the older `Contents/Resources/codex`;
-3. `codex` on `PATH`; and
-4. common Homebrew/local installation paths.
+If a runtime fails to start or lacks the selected model on High, Atmosphere
+tries the next installation before opening a chat. It keeps your model choice
+and never resends a message during recovery.
+
+An existing executable set in `AtmosphereCodexExecutablePath` pins Atmosphere
+to that runtime. If you set a manual path to work around an older bundle in
+0.6.0, you can return to automatic selection by quitting Atmosphere, running
+`defaults delete com.unlikefraction.atmosphere AtmosphereCodexExecutablePath`
+and relaunching the app.
 
 The app server reuses Codex-managed ChatGPT authentication when available. If
 sign-in is needed, Atmosphere opens the documented managed ChatGPT OAuth flow;

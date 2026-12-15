@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		053C4284ABE85061CE9FE870 /* ComposerKeyPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F2B97DCAC3D20270DAC6F08 /* ComposerKeyPolicyTests.swift */; };
 		07D3066A79BB02B02D334BC3 /* CodexAppServerClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5840A8804CE1A91301C7F019 /* CodexAppServerClient.swift */; };
+		B7D632505D6F4F8794113E03 /* CodexRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A348746EFDD2446D8E349C40 /* CodexRuntime.swift */; };
 		12C6CD8F106958770761F918 /* ComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09C2476E54F8F91399C6440B /* ComposerTextView.swift */; };
 		138ADA44A91793AE2EA1B489 /* ChatMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BB0776F531FA2BBAE4ACAF6 /* ChatMessage.swift */; };
 		1BC0F181E29EC42F7B870DF4 /* OverlayFramePersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2329502B63422A02CDD12B67 /* OverlayFramePersistenceTests.swift */; };
@@ -103,6 +104,7 @@
 		550ABCFC1C77ECEF60EC5B42 /* SkyBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyBackdrop.swift; sourceTree = "<group>"; };
 		56C80DFEE6E5B7FBB58DF8EE /* CodexHomeIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexHomeIsolationTests.swift; sourceTree = "<group>"; };
 		5840A8804CE1A91301C7F019 /* CodexAppServerClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexAppServerClient.swift; sourceTree = "<group>"; };
+		A348746EFDD2446D8E349C40 /* CodexRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexRuntime.swift; sourceTree = "<group>"; };
 		5D2A56CE23F9E59F5570A3D9 /* ChatViewModelWorkingDirectoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViewModelWorkingDirectoryTests.swift; sourceTree = "<group>"; };
 		651D9ACC1593C31D1E3074BE /* WorkingDirectoryPreferenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingDirectoryPreferenceTests.swift; sourceTree = "<group>"; };
 		72029D6DDD4514701BD6EBD3 /* SystemPermissionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemPermissionController.swift; sourceTree = "<group>"; };
@@ -177,6 +179,7 @@
 				123F86715CC8394B325B86B3 /* ClaudeCodeClient.swift */,
 				172E038DF3F481541742F362 /* ClaudeStreamEventParser.swift */,
 				5840A8804CE1A91301C7F019 /* CodexAppServerClient.swift */,
+				A348746EFDD2446D8E349C40 /* CodexRuntime.swift */,
 				91026943CAF62FFDE8DBE32A /* CodexHomeIsolation.swift */,
 				8E6C3E93AAEF2F8816CD4703 /* DeepgramCredentialStore.swift */,
 				7A184753FC0F998FE5EE9B32 /* DeepgramTranscriptionClient.swift */,
@@ -433,6 +436,7 @@
 				4C57D1B1733912F3CA35ED61 /* ClaudeCodeClient.swift in Sources */,
 				3345D5BF8F6BBC7996EF57C6 /* ClaudeStreamEventParser.swift in Sources */,
 				07D3066A79BB02B02D334BC3 /* CodexAppServerClient.swift in Sources */,
+				B7D632505D6F4F8794113E03 /* CodexRuntime.swift in Sources */,
 				D0FBDEA519B9B73D5FFE4629 /* CodexHomeIsolation.swift in Sources */,
 				12C6CD8F106958770761F918 /* ComposerTextView.swift in Sources */,
 				DBF31C573EE0AFD04577A57C /* DeepgramCredentialStore.swift in Sources */,
@@ -559,7 +563,7 @@
 				CODE_SIGN_ENTITLEMENTS = Atmosphere/Atmosphere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -568,7 +572,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.6.0;
+				MARKETING_VERSION = 0.6.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.unlikefraction.atmosphere;
 				PRODUCT_NAME = Atmosphere;
 				SDKROOT = macosx;
@@ -582,7 +586,7 @@
 				CODE_SIGN_ENTITLEMENTS = Atmosphere/Atmosphere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -591,7 +595,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.6.0;
+				MARKETING_VERSION = 0.6.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.unlikefraction.atmosphere;
 				PRODUCT_NAME = Atmosphere;
 				SDKROOT = macosx;

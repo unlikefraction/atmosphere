@@ -427,24 +427,194 @@ final class CodexModelCatalogTests: XCTestCase {
             XCTAssertEqual(error as? CodexAppServerError, .invalidResponse("model/list repeated a cursor"))
         }
     }
+}
 
+final class CodexRuntimeTests: XCTestCase {
     private final class ExecutableFileManager: FileManager {
-        override func isExecutableFile(atPath path: String) -> Bool {
-            path.hasSuffix("/codex")
+        let paths: Set<String>
+
+        init(_ paths: Set<String>) {
+            self.paths = paths
+            super.init()
         }
+
+        override func isExecutableFile(atPath path: String) -> Bool { paths.contains(path) }
     }
 
-    func testNewChatGPTBundlePreferredOverPATHAndHonorsOverride() throws {
+    private let chatGPT = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+    private let desktop = "/Applications/Codex.app/Contents/Resources/codex"
+    private let homebrew = "/opt/homebrew/bin/codex"
+
+    private func discover(_ paths: Set<String>, path: String = "/usr/bin:/bin", override: String? = nil) throws -> [String] {
         let suite = "CodexDiscovery-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        func discover() throws -> String {
-            try CodexAppServerClient.discoverExecutableURL(
-                userDefaults: defaults, environment: ["PATH": "/test/bin"], fileManager: ExecutableFileManager()
-            ).path
+        defaults.set(override, forKey: CodexAppServerClient.executableOverrideDefaultsKey)
+        return try CodexRuntime.candidates(
+            userDefaults: defaults, environment: ["PATH": path], fileManager: ExecutableFileManager(paths)
+        ).map(\.path)
+    }
+
+    func testFinderDiscoversHomebrewAlongsideLegacyDesktopBundle() throws {
+        XCTAssertEqual(try discover([desktop, homebrew]), [desktop, homebrew])
+        XCTAssertEqual(try discover([chatGPT, homebrew], path: "/opt/homebrew/bin:/opt/homebrew/bin"), [chatGPT, homebrew])
+    }
+
+    func testExplicitExecutableOverrideIsExclusiveIfValid() throws {
+        let paths: Set<String> = [chatGPT, homebrew, "/custom/codex"]
+        XCTAssertEqual(try discover(paths, override: "/custom/codex"), ["/custom/codex"])
+        XCTAssertEqual(try discover(paths, override: "/missing/codex"), [chatGPT, homebrew])
+    }
+
+    func testMissingExecutableReportsSearchedPaths() {
+        XCTAssertThrowsError(try discover([])) { error in
+            guard case CodexAppServerError.executableNotFound(let paths) = error else {
+                return XCTFail("Expected executable discovery failure")
+            }
+            XCTAssertTrue(paths.contains(self.homebrew))
+            XCTAssertTrue(paths.contains(self.chatGPT))
         }
-        XCTAssertEqual(try discover(), "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
-        defaults.set("/custom/codex", forKey: CodexAppServerClient.executableOverrideDefaultsKey)
-        XCTAssertEqual(try discover(), "/custom/codex")
+    }
+
+    private func temporaryDirectory() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    // Minimal stdio fixture for a signed-in runtime with one catalog entry.
+    private func runtime(in root: URL, version: String, model: String = "gpt-6.3-astra") throws -> URL {
+        let binary = root.appendingPathComponent(UUID().uuidString)
+        let script = #"""
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "codex-cli \#(version)"; exit 0; fi
+        echo started > "$0.started"
+        while IFS= read -r line; do
+            id=$(printf '%s' "$line" | /usr/bin/sed -nE 's/.*"id":([0-9]+).*/\1/p')
+            [ -n "$id" ] || continue
+            case "$line" in
+                *initialize*) value='{}' ;;
+                *account*read*) value='{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}' ;;
+                *model*list*) value='{"data":[{"id":"\#(model)","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}' ;;
+                *thread*start*) echo "$line" > "$0.thread"; value='{"thread":{"id":"thread-1"}}' ;;
+                *) exit 1 ;;
+            esac
+            printf '{"id":%s,"result":%s}\n' "$id" "$value"
+        done
+        """#
+        try script.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        return binary
+    }
+
+    private func client(in root: URL, candidates: [URL]) -> CodexAppServerClient {
+        var config = CodexAppServerClient.Configuration()
+        config.runtimeCandidates = { candidates }
+        config.requestTimeout = 3
+        config.homeIsolation = CodexHomeIsolation(
+            privateHomeURL: root.appendingPathComponent("isolated/codex-home"),
+            sharedAuthenticationURL: root.appendingPathComponent("missing-auth.json")
+        )
+        return CodexAppServerClient(configuration: config)
+    }
+
+    func testNewerStandaloneStartsWithoutLaunchingStaleDesktopServer() async throws {
+        let root = try temporaryDirectory()
+        let bundled = try runtime(in: root, version: "0.99.0", model: "gpt-6.1-terra")
+        let standalone = try runtime(in: root, version: "0.177.4")
+        let client = client(in: root, candidates: [bundled, standalone])
+        try await client.start()
+        await client.stop()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundled.path + ".started"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: standalone.path + ".thread"))
+    }
+
+    func testRuntimeThatExitsDuringHandshakeFallsBack() async throws {
+        let root = try temporaryDirectory()
+        let broken = try runtime(in: root, version: "0.178.0")
+        let script = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi\nread -r line\nexit 1\n"
+        try script.write(to: broken, atomically: false, encoding: .utf8)
+        let working = try runtime(in: root, version: "0.177.4")
+        let client = client(in: root, candidates: [broken, working])
+        try await client.start()
+        await client.stop()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: working.path + ".thread"))
+    }
+
+    func testStoppingDuringVersionChecksCannotRestartTheClient() async throws {
+        let root = try temporaryDirectory()
+        let slow = try runtime(in: root, version: "0.178.0")
+        try "#!/bin/sh\necho started > \"$0.probed\"\nexec /bin/sleep 5\n"
+            .write(to: slow, atomically: false, encoding: .utf8)
+        let working = try runtime(in: root, version: "0.177.4")
+        let client = client(in: root, candidates: [slow, working])
+        let start = Task { try await client.start() }
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: slow.path + ".probed") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: slow.path + ".probed"))
+        await client.stop()
+        do {
+            _ = try await start.value
+            XCTFail("A stopped connection must stay stopped")
+        } catch {
+            XCTAssertEqual(error as? CodexAppServerError, .connectionClosed(exitCode: nil, details: nil))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: working.path + ".started"))
+    }
+
+    func testNewerBundleWinsAndTiesPreserveOrder() async throws {
+        let root = try temporaryDirectory()
+        let bundled = try runtime(in: root, version: "0.177.4")
+        let older = try runtime(in: root, version: "0.164.0")
+        let equal = try runtime(in: root, version: "0.177.4")
+        let unknown = try runtime(in: root, version: "unknown")
+        let order = await CodexRuntime.newestFirst([unknown, bundled, older, equal], environment: [:])
+        XCTAssertEqual(order, [bundled, equal, older, unknown])
+    }
+
+    func testMissingAstraFallsBackBeforeOpeningThreadWithoutReportingFailure() async throws {
+        let root = try temporaryDirectory()
+        let missing = try runtime(in: root, version: "0.177.4", model: "gpt-6.1-terra")
+        let working = try runtime(in: root, version: "0.177.4")
+        let client = client(in: root, candidates: [missing, working])
+        try await client.start()
+        let models = try await client.availableModels()
+        await client.stop()
+        XCTAssertEqual(models.map(\.id), ["gpt-6.3-astra"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: missing.path + ".started"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path + ".thread"))
+        let request = try Data(contentsOf: working.appendingPathExtension("thread"))
+        let params = try XCTUnwrap((JSONSerialization.jsonObject(with: request) as? JSONObject)?["params"] as? JSONObject)
+        XCTAssertEqual(params["model"] as? String, "gpt-6.3-astra")
+        XCTAssertEqual((params["config"] as? JSONObject)?["model_reasoning_effort"] as? String, "high")
+        for await event in client.events {
+            if case .connectionStateChanged(let state) = event {
+                if case .failed = state { XCTFail("Intermediate failure reached UI") }
+                if state == .stopped { break }
+            }
+        }
+    }
+
+    func testPinnedModelDoesNotSilentlyChangeWhenAllRuntimesLackIt() async throws {
+        let root = try temporaryDirectory()
+        let a = try runtime(in: root, version: "0.177.4")
+        let b = try runtime(in: root, version: "0.176.0")
+        let client = client(in: root, candidates: [a, b])
+        let pinned = AssistantModel(provider: .openAI, id: "gpt-6.2-astra")
+        await client.setModel(pinned)
+        do {
+            try await client.start()
+            XCTFail("Expected the pinned model to be unavailable")
+        } catch {
+            XCTAssertEqual(error as? CodexAppServerError, .modelUnavailable(pinned.title))
+        }
+        await client.stop()
+        for url in [a, b] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path + ".started"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + ".thread"))
+        }
     }
 }

@@ -12,7 +12,7 @@ The official overview describes App Server as the interface for embedding Codex 
 
 The overlay treats the installed Codex runtime as a local dependency:
 
-1. Resolve a `codex` executable from the user override, the current or legacy runtime bundled with ChatGPT or Codex, or a standalone CLI.
+1. Use the executable specified by `AtmosphereCodexExecutablePath` when it exists. Otherwise, collect bundled and standalone Codex installations, including Homebrew when launched from Finder. Deduplicate symlinks and compare `codex --version` numerically, newest first. Probes run concurrently with a two-second timeout. Equal versions keep discovery order, and unversioned installations come last.
 2. Spawn `codex app-server` as a child process. No network listener is needed for the prototype because standard input/output is the default transport.
 3. Write one JSON request or notification per line to the child's standard input.
 4. Parse one JSON response or notification per line from standard output. Keep standard error separate for diagnostics so log text can never corrupt the protocol stream.
@@ -46,8 +46,10 @@ For each child-process connection, the overlay follows this lifecycle:
 3. Complete the account check/login flow described above.
 4. Fetch all visible pages of `model/list` and filter for High effort.
    **Latest Astra** compares numeric versions of `gpt-<version>-astra` IDs.
-   A numbered selection must match its exact ID. If neither can be resolved,
-   surface an error so the user can update Codex or choose a different model.
+   A numbered selection must match its exact ID. If launch or initialization
+   fails, or the model is unavailable before opening a conversation, close that
+   child and try the next installation. Only report an error after the last
+   candidate fails. Authentication and active turns stay on their own connection.
    Call `thread/start` for a new ephemeral conversation with the resolved ID,
    high reasoning effort, and concise reasoning summaries.
    The thread uses the user's persisted operating folder when selected, or a
